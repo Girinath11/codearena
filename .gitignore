@@ -4,4 +4,5 @@ dist/
 .env
 *.log
 .DS_Store
-public/pyodide/
+apps/web/public/pyodide/
+*.tsbuildinfo
