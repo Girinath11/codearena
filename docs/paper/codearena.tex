@@ -1,0 +1,426 @@
+\documentclass[journal]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{cite}
+\usepackage{xcolor}
+\usepackage{multirow}
+
+\markboth{Manuscript submitted for review}{Girinath A: CodeArena}
+\pagestyle{headings}
+
+\begin{document}
+
+\title{CodeArena: Measuring How Candidates Code, Not Only Whether They Pass, in a Collaborative AI Interview Platform}
+
+\author{Girinath~A%
+\thanks{The author is with the Department of Electronics and Communication Engineering, Karunya Institute of Technology and Sciences, Coimbatore, India (e-mail: girinatha@karunya.edu.in).}%
+\thanks{Code, experiments and the live system: \url{https://github.com/Girinath11/codearena}.}}
+
+\maketitle
+
+\begin{abstract}
+Online coding platforms report whether a submission passes hidden tests, but a technical interview judges much more: how fast the solution really is, how the candidate got there and whether the work is their own. We present CodeArena, an open, free-to-host interview and practice platform that turns each session into an \emph{Interview X-Ray} built from four models written from scratch without machine-learning libraries. First, a hybrid Big-O profiler times the candidate's own program on growing inputs, fits seven complexity classes by least squares with an Occam penalty, and uses a static code scan only to separate classes that timing cannot, such as $O(n)$ and $O(n\log n)$. On 18 reference programs it names the exact class for 15 (timing alone: 13; scan alone: 15), places 17 of 18 in the right growth family from timing alone, and gives the same verdict in all three repeats for 17 of 18 programs. Second, a stuck detector, a 13-24-12-1 perceptron trained with our own Adam optimiser on behaviour windows, reaches F1 $0.947\pm0.004$ and ROC-AUC $0.993$ on held-out simulated sessions against $0.729$ and $0.874$ for an idle-time rule, with calibration error $0.010$; a logistic regression on the same features comes within 0.008 F1, so most of the gain comes from the features. Third, an integrity guard based on robust statistics flags 100\% of pasted or auto-typed solutions and 91.8\% of tab-switch-then-paste sessions with a 0.3\% false-flag rate on honest typists, and we report the attack it misses. Fourth, a recency-weighted Bayesian item-response model estimates readiness with an uncertainty range whose $\pm1$ SE coverage is 69--80\% of the nominal 68\%; testing it exposed a divergence at scale, fixed by damped Newton steps. A browser execution engine keeps expected outputs on the server, so the whole system runs on free tiers. Code, data generators and experiments are public.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Technical interviews, empirical computational complexity, programming process data, struggle detection, academic integrity, item response theory, collaborative editing, CRDT, large language models
+\end{IEEEkeywords}
+
+\section{Introduction}
+\IEEEPARstart{T}{he} technical interview is the gate to most software jobs. A candidate solves a problem while an interviewer watches, asks questions and judges correctness, efficiency, communication and independence. Being observed alone can halve performance \cite{behroozi2020stress}, and the setting raises cognitive load \cite{behroozi2018dazed}, so students need realistic practice. The tools they practise on, however, mostly answer one question: did the code pass the tests? An accepted $O(n^2)$ solution and an accepted $O(n)$ solution look the same, a candidate who was stuck for ten minutes gets no feedback on why, and a pasted solution is indistinguishable from a typed one.
+
+Each missing signal has been studied on its own. Empirical complexity profilers fit cost functions to runs at several input sizes \cite{goldsmith2007trendprof,zaparanuks2012algorithmic,coppa2012input}; learned models predict complexity from source code \cite{sikka2020learning,baik2025codecomplex}; programming-process metrics flag struggling students \cite{jadud2006methods,watson2013predicting,becker2016red}; keystroke data identifies programmers and reveals plagiarism \cite{longi2015identification,leinonen2016typing,hellas2017plagiarism}; and item-response and Elo models track learner skill \cite{lord1980irt,pelanek2016elo}. We found no system that combines them inside a live interview, measured on the candidate's own code while they work.
+
+This paper asks whether such signals can be produced live, cheaply and honestly enough to be shown to a candidate after every session. We built CodeArena, a collaborative interview platform with an AI interviewer, and evaluated each signal. The work makes six contributions.
+\begin{itemize}
+\item \textbf{A hybrid Big-O profiler} that lets timing decide the growth family and a static scan decide only inside it, with an Occam penalty and timeout evidence (Sections~\ref{sec:profiler} and \ref{sec:res-profiler}).
+\item \textbf{A stuck detector} built from scratch (perceptron, backpropagation and Adam) with sequence features, compared with a rule, a linear model and a feature ablation over five seeds (Sections~\ref{sec:stuck} and \ref{sec:res-stuck}).
+\item \textbf{An integrity guard} that compares a candidate with their own typing speed by robust z-scores and reports evidence, not verdicts, evaluated on six simulated behaviours including the one it misses (Sections~\ref{sec:integrity} and \ref{sec:res-integrity}).
+\item \textbf{A recency-weighted Bayesian IRT readiness model} with Fisher-information uncertainty, a coverage test, and a stability fix found by that test (Sections~\ref{sec:irt} and \ref{sec:res-irt}).
+\item \textbf{A browser execution protocol} that runs candidate code in WebAssembly in the browser yet keeps hidden tests secret, which lets the full system run on free hosting (Section~\ref{sec:engine}).
+\item \textbf{An open release}: application, models, simulators and the experiment scripts that produce every number in this paper.
+\end{itemize}
+All learned models in this paper are trained and tested on \emph{simulated} sessions because no labelled real interviews exist yet; we state this wherever it matters and treat real-user validation as the main open step (Section~\ref{sec:limits}).
+
+\section{Literature Survey}
+\label{sec:related}
+\subsection{Technical Interviews and Their Problems}
+Behroozi \emph{et al.} ran a randomised trial with 48 students and found that solving a problem on a whiteboard while watched more than halved performance compared with solving it in private, with higher stress and cognitive load \cite{behroozi2020stress}; an earlier study measured that load with eye tracking \cite{behroozi2018dazed}. This motivates practice that imitates the watched setting but gives private, specific feedback afterwards, which is the design goal of the Interview X-Ray.
+
+\subsection{Measuring and Predicting Algorithmic Complexity}
+\emph{Empirical} approaches run a program on workloads of growing size and fit a model. Trend-prof fits linear and power-law models to basic-block counts \cite{goldsmith2007trendprof}; algorithmic profiling infers cost functions of algorithms from repetition and input structure \cite{zaparanuks2012algorithmic}; input-sensitive profiling relates routine cost to the size of the input it reads \cite{coppa2012input}. These tools instrument the program and target developers. \emph{Learned} approaches predict a class from source code: Sikka \emph{et al.} introduced the CoRCoD dataset and feature and graph-embedding models \cite{sikka2020learning}, and CodeComplex provides 9,800 Java and Python programs labelled by experts for evaluating neural models and LLMs \cite{baik2025codecomplex}. Both families give one estimate. CodeArena combines a cheap uninstrumented timing fit with a static scan, and shows the candidate the measured curve, the scan and their agreement, which is more useful for teaching than a single label.
+
+\subsection{Programming Process Data and Struggle}
+Jadud's Error Quotient scores repeated compilation errors in a session \cite{jadud2006methods}; the Watwin score extends it with time to fix \cite{watson2013predicting}; Repeated Error Density is less context-dependent and works for short sessions \cite{becker2016red}. A review of educational data mining in programming summarises many such predictors \cite{ihantola2015edm}. Keystroke latencies predict performance and prior experience \cite{leinonen2016inference}. These metrics are mostly computed after a session or a course. Our stuck detector instead scores 30-second windows during the session and triggers an interviewer nudge.
+
+\subsection{Academic Integrity in Programming}
+Similarity checkers such as MOSS use document fingerprinting (winnowing) \cite{schleimer2003winnowing}, but compare final programs, not how they were produced. Typing patterns can identify programmers \cite{longi2015identification} and authenticate students in exams \cite{leinonen2016typing}; process traces from take-home exams expose help-seeking, collaboration and systematic cheating \cite{hellas2017plagiarism}; and after generative AI became available, cheating methods in an introductory course shifted towards it \cite{chen2024plagiarism}. Our integrity guard follows the process-data line but runs live, normalises against the candidate's own speed with median absolute deviation, which is robust to outliers \cite{iglewicz1993outliers,leys2013mad}, and reports evidence instead of an accusation.
+
+\subsection{Learner Modelling}
+Item response theory (IRT) models the chance of a correct response as a function of learner ability and item difficulty \cite{lord1980irt}. The Elo rating system is a simple online relative of the Rasch model and is widely used in adaptive learning \cite{pelanek2016elo}. Knowledge tracing models how skill changes over time, from Bayesian knowledge tracing \cite{corbett1994kt} to recurrent networks \cite{piech2015dkt}. We use a one-parameter IRT model fitted jointly over all interviews, add a recency half-life so it tracks current skill, and report a Fisher-information interval so that a student with two interviews is shown as uncertain.
+
+\subsection{Real-Time Collaborative Editing}
+Operational transformation made concurrent editing consistent \cite{ellis1989ot}; conflict-free replicated data types (CRDTs) guarantee convergence without a central transformer \cite{shapiro2011crdt}. Yjs implements the YATA CRDT for shared editing in browsers \cite{nicolaescu2016yata}, and we use it for the shared editor.
+
+\subsection{Running Code in the Browser}
+WebAssembly brought near-native, sandboxed execution to browsers \cite{haas2017wasm}, and Pyodide compiles CPython to WebAssembly \cite{pyodide}. Server-side judges instead isolate untrusted code in containers \cite{merkel2014docker}. CodeArena supports both and adds a protocol that keeps hidden tests on the server even when code runs in the browser.
+
+\subsection{Large Language Models in Programming Education}
+Code-generating models such as Codex \cite{chen2021codex} and AlphaCode \cite{li2022alphacode} solve many interview-style problems, which changes both teaching and assessment \cite{prather2023robots,denny2024genai}. Guardrailed assistants such as CodeHelp help students without giving away solutions \cite{liffiton2023codehelp}, and novices learn better with AI code generators when they still write code themselves \cite{kazemitabaar2023novices}. CodeArena's interviewer follows the guardrail idea: it asks, hints in three levels and never writes the solution, and its scoring uses a separate, stronger model.
+
+\subsection{Gamification}
+Gamification uses game elements in non-game settings \cite{deterding2011gamification}; a literature review found mostly positive but context-dependent effects \cite{hamari2014gamification}. We add short timed rounds, XP, streaks and badges, but evaluating their effect on learning is left to future user studies.
+
+\subsection{Summary of the Gap}
+Table~\ref{tab:related} compares representative research systems with CodeArena. Each prior line covers one signal, often offline. CodeArena brings the four signals together in a live interview and evaluates each with a stated baseline.
+
+\begin{table}[t]
+\caption{Representative prior work and the signals each provides. \checkmark: provided; --: not provided; o: partly or offline only.}
+\label{tab:related}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Work & Cmplx. & Struggle & Integr. & Skill & Live \\
+\midrule
+Trend-prof \cite{goldsmith2007trendprof} & \checkmark & -- & -- & -- & -- \\
+Algorithmic profiling \cite{zaparanuks2012algorithmic} & \checkmark & -- & -- & -- & -- \\
+CoRCoD, CodeComplex \cite{sikka2020learning,baik2025codecomplex} & o & -- & -- & -- & -- \\
+Error Quotient, Watwin \cite{jadud2006methods,watson2013predicting} & -- & o & -- & -- & -- \\
+Keystroke analysis \cite{leinonen2016inference,leinonen2016typing} & -- & o & o & o & -- \\
+Process-data cheating \cite{hellas2017plagiarism} & -- & -- & o & -- & -- \\
+Elo / IRT practice \cite{pelanek2016elo} & -- & -- & -- & \checkmark & \checkmark \\
+CodeHelp \cite{liffiton2023codehelp} & -- & -- & -- & -- & \checkmark \\
+\textbf{CodeArena (ours)} & \checkmark & \checkmark & \checkmark & \checkmark & \checkmark \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{System Design}
+\subsection{Overview}
+Fig.~\ref{fig:arch} shows the architecture. A Next.js web application holds the editor (CodeMirror~6 bound to a Yjs document), the AI interviewer chat with voice input and output, and two Web Workers that run Python (Pyodide) and JavaScript. An Express~5 API in TypeScript serves authentication, rooms, problems, judging, the interviewer and the four models, and also hosts the Yjs collaboration endpoint. PostgreSQL stores users, rooms, runs, telemetry and scores. For self-hosting, a Go runner executes code in Docker containers with CPU, memory, process and network limits, drawing from a pool of warm containers, and Redis queues jobs between API and runners.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize, node distance=4mm and 6mm,
+ box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, minimum width=30mm, inner sep=3pt, fill=white},
+ mbox/.style={box, fill=blue!6, minimum width=27mm},
+ grp/.style={draw, dashed, rounded corners=3pt, inner sep=4pt},
+ arr/.style={-{Stealth[length=2mm]}, thick},
+ lab/.style={above, font=\scriptsize, midway}]
+\node[box] (ed) {Shared editor\\\scriptsize CodeMirror 6 + Yjs};
+\node[box, below=of ed] (chat) {AI interviewer chat\\\scriptsize text + voice};
+\node[box, below=of chat] (wk) {Web Workers\\\scriptsize Pyodide, JS, X-Ray tracer};
+\node[box, below=of wk] (tel) {Telemetry\\\scriptsize idle, edits, pastes, tabs};
+\node[font=\bfseries\footnotesize, above=1mm of ed] (bt) {A. Browser (candidate)};
+\begin{scope}[on background layer]\node[grp, fit=(bt)(ed)(chat)(wk)(tel)] (B) {};\end{scope}
+
+\node[box, right=24mm of ed] (collab) {Collab server\\\scriptsize Yjs over WebSocket};
+\node[box, right=24mm of chat] (llm) {LLM router\\\scriptsize fast / smart tier};
+\node[box, right=24mm of wk] (judge) {Judge\\\scriptsize hidden outputs stay here};
+\node[box, right=24mm of tel] (auth) {Auth, rooms, store\\\scriptsize PostgreSQL};
+\node[font=\bfseries\footnotesize, above=1mm of collab] (at) {B. API (Express 5)};
+\begin{scope}[on background layer]\node[grp, fit=(at)(collab)(llm)(judge)(auth)] (A) {};\end{scope}
+
+\draw[arr, <->] (ed) -- node[lab]{edits (CRDT)} (collab);
+\draw[arr] (chat) -- node[lab]{messages} (llm);
+\draw[arr] (wk) -- node[lab]{outputs, timings} (judge);
+\draw[arr] (tel) -- node[lab]{30 s windows} (auth);
+
+\node[mbox, right=18mm of collab] (m1) {Big-O profiler\\\scriptsize timing fit + code scan};
+\node[mbox, right=18mm of llm] (m2) {Stuck detector\\\scriptsize 13-24-12-1 MLP};
+\node[mbox, right=18mm of judge] (m3) {Integrity guard\\\scriptsize robust z-score};
+\node[mbox, right=18mm of auth] (m4) {Readiness\\\scriptsize Bayesian IRT};
+\node[font=\bfseries\footnotesize, above=1mm of m1] (mt) {C. Our models (from scratch)};
+\begin{scope}[on background layer]\node[grp, fit=(mt)(m1)(m2)(m3)(m4)] (M) {};\end{scope}
+\draw[arr] (A.east) -- (M.west);
+
+\node[box, right=10mm of M, minimum width=24mm] (xr) {\textbf{Interview X-Ray}\\\scriptsize score, Big-O, race,\\\scriptsize stuck timeline,\\\scriptsize integrity, replay,\\\scriptsize readiness};
+\draw[arr] (M.east) -- (xr.west);
+\end{tikzpicture}
+\caption{CodeArena architecture. A: the candidate's browser edits a shared document, talks to the AI interviewer and runs code in Web Workers. B: the API keeps hidden expected outputs, routes LLM calls and syncs editors. C: four models built without machine-learning libraries turn runs, timings and editor telemetry into the Interview X-Ray shown after each session.}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{A Session}
+A candidate opens a room for a problem, alone with the AI interviewer or with a peer. The interviewer opens with the problem, asks for an approach and complexity before coding, answers questions and offers up to three hints of increasing strength. \emph{Run} checks the sample tests; \emph{Submit} checks hidden tests; \emph{X-Ray} replays the program step by step on a sample input with every variable visible. Every 30 seconds the editor sends a telemetry window (idle time, edit rate, deletions, runs and errors, chat messages, code growth) that feeds the stuck detector, and keystroke bursts, pastes and tab switches feed the integrity guard. When the interview ends, the platform profiles the final code and assembles the scorecard in Fig.~\ref{fig:scorecard}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/scorecard-crop.png}
+\caption{The Interview X-Ray scorecard for a Two Sum session: rubric score, measured complexity with the timing curve and code-scan verdict, a race against the optimal solution at $10^6$ items, and the integrity guard.}
+\label{fig:scorecard}
+\end{figure}
+
+\subsection{LLM Interviewer and Router}
+Conversation runs on a fast, low-latency model tier; the end-of-session rubric (correctness, complexity, code quality, communication) runs on a stronger tier. Providers are interchangeable (Anthropic or OpenAI), and a deterministic mock provider keeps the platform usable without keys, which is also how every experiment in this paper runs. A daily per-user cap bounds cost. The system prompt forbids writing the solution, following the guardrail practice of \cite{liffiton2023codehelp}.
+
+\subsection{Learning Mode}
+Quick Fire rounds give ten timed multiple-choice questions on complexity, output prediction and patterns. Answers are checked one at a time on the server so that scores and combos cannot be forged in the browser. XP, levels, a daily streak in local time, ten badges, a daily challenge and a leaderboard reward regular practice, and the readiness model recommends the next problem (Section~\ref{sec:irt}).
+
+\section{Methods}
+\subsection{Hybrid Big-O Profiler}
+\label{sec:profiler}
+\textbf{Timing.} Each problem has an input generator and a list of sizes $n_1<\dots<n_m$ (typically $500$ to $512{,}000$). The candidate's program runs on each size, keeping the fastest of three runs; a run that exceeds the time limit stops the sweep and records $n_{\text{TO}}$. The smallest time is subtracted as fixed start-up cost, giving work times $t_i$.
+
+\textbf{Fitting.} For each class $c$ in $\mathcal{C}=\{1,\log n,n,n\log n,n^2,n^3,2^n\}$ with growth function $f_c$, we fit
+\begin{equation}
+t_i \approx a_c + b_c\, f_c(n_i),\qquad b_c\ge 0,
+\label{eq:fit}
+\end{equation}
+by least squares, clipping $b_c$ at zero because time cannot fall as $n$ grows, and compute
+\begin{equation}
+\mathrm{RMSE}_c=\sqrt{\tfrac1m\textstyle\sum_i (t_i-\hat t_{c,i})^2},\qquad R^2_c=1-\tfrac{\sum_i (t_i-\hat t_{c,i})^2}{\sum_i (t_i-\bar t)^2}.
+\end{equation}
+If the total spread is under 15\,ms the program is reported as constant or logarithmic.
+
+\textbf{Occam penalty.} Noisy timings favour richer curves, so a simpler class wins unless the more complex one is clearly better:
+\begin{equation}
+c^\star=\min_{\text{rank}}\{\,c:\mathrm{RMSE}_c\le 1.15\,\min_{c'}\mathrm{RMSE}_{c'}\}.
+\end{equation}
+A timeout with log-log slope above $1.5$ raises $c^\star$ to at least $n^2$. Confidence combines fit quality and separation from the runner-up $c_2$:
+\begin{equation}
+\kappa=\tfrac12\max(0,R^2_{c^\star})+\tfrac12\min\!\Big(1,\tfrac{\mathrm{RMSE}_{c_2}-\mathrm{RMSE}_{c^\star}}{\mathrm{RMSE}_{c_2}}\Big).
+\end{equation}
+
+\textbf{Static scan.} Comments and strings are removed, then the scan measures the deepest loop nesting (indentation for Python, braces otherwise, plus comprehensions), sorting calls, halving patterns (binary search) and self-recursion, and maps them to a class $c_{\text{s}}$.
+
+\textbf{Hybrid rule.} Over our size range a $\log n$ factor changes time by only about $1.2\times$, which noise can hide. Timing therefore decides the \emph{family}, and the scan decides only within it:
+\begin{equation}
+\hat c=\begin{cases}
+c_{\text{s}} & \text{if } \kappa\ge0.35 \text{ and } c^\star,c_{\text{s}}\in\{n,n\log n\},\\
+c_{\text{s}} & \text{if } \kappa\ge0.35 \text{ and } c^\star,c_{\text{s}}\in\{1,\log n\},\\
+c^\star & \text{if } \kappa\ge0.35 \text{ otherwise},\\
+c_{\text{s}} & \text{if } \kappa<0.35.
+\end{cases}
+\label{eq:hybrid}
+\end{equation}
+\textbf{Race against the optimal.} The fitted curve of $\hat c$ predicts time at sizes never run, $\hat t(N)=t_0+a_{\hat c}+b_{\hat c}f_{\hat c}(N)$; the scorecard compares the candidate's $\hat t(10^6)$ with that of the reference solution profiled the same way. The complexity part of the rubric is 10 if $\hat c$ is no worse than the optimal class, then 6, 3 and 1 for each class worse.
+
+\subsection{Stuck Detector}
+\label{sec:stuck}
+\textbf{Features.} Each 30-second window yields ten snapshot features (idle seconds, edits per minute, deletion ratio, failed runs in 5 minutes, same-error streak, minutes since tests passed last increased, session minutes, hints used, chat messages, net code growth) and three sequence features that describe change: the change in idle time, new failed runs since the last window, and the number of consecutive previous windows that were quiet without progress.
+
+\textbf{Model.} Features are standardised with training means and deviations, $\tilde x=(x-\mu)\oslash\sigma$, and passed through a perceptron with ReLU hidden layers,
+\begin{equation}
+\begin{aligned}
+h_1&=\mathrm{ReLU}(W_1\tilde x+b_1),\quad h_2=\mathrm{ReLU}(W_2h_1+b_2),\\
+p&=\sigma(w_3^\top h_2+b_3),
+\end{aligned}
+\end{equation}
+with sizes $13\to24\to12\to1$ (649 parameters) and He initialisation. Training minimises binary cross-entropy with L2 decay,
+\begin{equation}
+\mathcal{L}=-\tfrac1B\textstyle\sum_k\big[y_k\ln p_k+(1-y_k)\ln(1-p_k)\big]+\tfrac{\lambda}{2}\lVert W\rVert^2,
+\end{equation}
+by mini-batch Adam \cite{kingma2015adam} (learning rate $3\times10^{-3}$, batch 64, 30 epochs, $\lambda=10^{-4}$). Backpropagation, Adam and evaluation are our own TypeScript code (154 lines); no library is used.
+
+\textbf{Training data.} No labelled interviews exist yet, so sessions are simulated. Each simulated candidate has a skill $s\sim U(0,1)$ and moves between hidden states \emph{progressing}, \emph{thinking} and \emph{stuck} as a Markov chain whose transition probabilities depend on $s$; features are drawn from overlapping state-dependent distributions, so that a long pause alone does not separate thinking from stuck. Seven hundred sessions of 15--45 minutes give 41,491 windows (41\% stuck); the last 20\% of windows, which are whole sessions, form the test set.
+
+\textbf{Use.} When $p\ge0.7$, the interviewer offers a gentle nudge at most once every three minutes, and the scorecard plots $p$ over time with runs, hints and nudges marked.
+
+\subsection{Integrity Guard}
+\label{sec:integrity}
+The editor reports typing bursts (characters and duration), pastes and inserts, and tab blurs. Risk is a sum of capped evidence terms: large pastes (at least 120 characters, $+20$ to $+45$); more than half of the final code pasted ($+20$); a burst faster than a sustained human maximum of 15 characters per second ($+25$); otherwise, bursts far above the candidate's \emph{own} speed,
+\begin{equation}
+z_j=\frac{v_j-\operatorname{med}(v)}{1.4826\,\operatorname{MAD}(v)}>4\quad(+10),
+\label{eq:robustz}
+\end{equation}
+where $v_j$ are burst speeds; time away from the tab ($+5$ per 30\,s, at most $+20$); and a paste of 60 or more characters within 20\,s of returning ($+15$). The median and MAD keep a fast but steady typist from being flagged \cite{leys2013mad}. Risk is capped at 100 and labelled low ($<20$), medium or high ($\ge50$). The guard lists each piece of evidence; the interviewer decides.
+
+\subsection{Readiness: Bayesian IRT with Recency}
+\label{sec:irt}
+For student $s$ with skill $\theta_s$ and problem $p$ with difficulty $\beta_p$,
+\begin{equation}
+\Pr(y_{sp}=1)=\sigma(\theta_s-\beta_p).
+\end{equation}
+Each attempt is weighted by age, $w=2^{-\text{age}/30\,\text{days}}$, and Gaussian priors centre $\theta$ on 0 and $\beta$ on $-1,0,1$ for easy, medium and hard problems with precision $\lambda=0.3$. We maximise the weighted log-posterior
+\begin{equation}
+\begin{aligned}
+\ell={}&\textstyle\sum_i w_i\big[y_i\ln\pi_i+(1-y_i)\ln(1-\pi_i)\big]\\
+&-\tfrac\lambda2\textstyle\sum_s\theta_s^2-\tfrac\lambda2\sum_p(\beta_p-\beta^0_p)^2
+\end{aligned}
+\end{equation}
+with damped per-parameter Newton steps,
+\begin{equation}
+\theta_s\leftarrow\theta_s+\operatorname{clip}_{[-1,1]}\!\left(0.8\,\frac{\sum_{i\in s}w_i(y_i-\pi_i)-\lambda\theta_s}{\sum_{i\in s}w_i\pi_i(1-\pi_i)+\lambda}\right),
+\label{eq:newton}
+\end{equation}
+and the same for $\beta_p$. The skill's standard error comes from the observed information,
+$\mathrm{SE}_s=\big(\sum_{i\in s}w_i\pi_i(1-\pi_i)+\lambda\big)^{-1/2}$.
+Readiness is the chance of solving a typical medium problem, $\sigma(\theta_s-\bar\beta_{\text{med}})$, shown with the range from $\theta_s\pm\mathrm{SE}_s$. The next problem recommended is the one whose predicted solve chance is closest to 0.7, hard enough to learn from but likely to be finished.
+
+\subsection{Browser Execution with Hidden Tests}
+\label{sec:engine}
+Free hosting tiers cannot run container sandboxes, so by default code runs in the candidate's browser: Python in Pyodide \cite{pyodide} and JavaScript in a Worker, both with a time limit enforced by terminating the worker. To keep the judge honest, (i) the server sends only test \emph{inputs}; (ii) the browser returns outputs and timings to \texttt{/runs/:id/report}; (iii) the server compares outputs with expected outputs it never sends; and (iv) the reference solution and its timing profile are released only after the room is closed. A candidate who edits the browser can falsify their own timings, which affects only their own feedback, but cannot learn hidden outputs. With a Redis URL configured, the same API switches to the Go runner with Docker isolation \cite{merkel2014docker}.
+
+\section{Evaluation Protocol}
+\begin{itemize}
+\item \textbf{Profiler.} 18 Python programs for 11 problems: each optimal reference solution plus seven slower or alternative versions (quadratic brute force, a cubic version, and sort-based $O(n\log n)$ versions). Ground truth is the class of the whole program, including reading the input; for example, binary search is $O(n)$ because the program reads $n$ numbers. Each program is profiled three times with CPython 3 on one machine; we report the first run per program and agreement across all three. The deployed system times with Pyodide in the browser, which is slower but grows the same way.
+\item \textbf{Stuck detector.} Five seeds; each seed generates a fresh set of 700 sessions and trains every model from a fresh initialisation. Metrics at threshold 0.5 and at the deployed 0.7, ROC-AUC, average precision (AP) and expected calibration error (ECE, 10 bins). Baselines: an \emph{idle $>60$\,s} rule (scored as a rule and, for curves, by idle time); logistic regression on all 13 features; and the same MLP without the three sequence features.
+\item \textbf{Integrity guard.} 1,000 simulated sessions per behaviour: honest typists (own speed log-normal around 4 characters/s, occasional small pastes and short tab switches), very fast honest typists (9--14 characters/s), and four dishonest behaviours added to an honest first half: a 200--600 character paste, an auto-typer at 20--220 characters/s, a 30--150\,s tab switch followed by a paste, and \emph{slow retyping} of a solution at 8--12 characters/s. A session is flagged when risk $\ge20$.
+\item \textbf{Readiness.} 200 simulated students with $\theta\sim\mathcal N(0,1)$ and 12 problems with label-centred difficulties plus noise; 2, 5, 10, 20 or 40 attempts per student; five repeats each. We report RMSE and correlation with the true skill (after aligning the scale through the difficulties) and the share of students whose true skill lies within $\pm1$\,SE. A second test lets each student improve linearly over 90 days and compares the 30-day half-life with no recency weighting on estimating \emph{current} skill.
+\end{itemize}
+
+\section{Results}
+\subsection{Big-O Profiler}
+\label{sec:res-profiler}
+Table~\ref{tab:profiler} lists every program. From timing alone, 17 of 18 programs fall in the right growth family (constant or logarithmic, near-linear, quadratic, cubic); the exception is the cubic program, which timed out after too few sizes to fit, so the scan decided it. For the exact class, timing alone was right for only 13 of 18 programs: four linear programs fit $n\log n$ better, as expected from a $\log n$ factor of about 1.2 over the size range. The scan alone was right for 15 of 18, but it overestimates programs with fixed-size inner loops, rating Coin Change as $n^2$ (the inner loop runs over a fixed set of 10 coins) and Number of Islands as $n^3$ (loops over rows, columns and four directions). The hybrid rule of (\ref{eq:hybrid}) was right for 15 of 18 programs on the first run and for 47 of 54 runs in total (87\%), and gave the same verdict in all three runs for 17 of 18 programs (Fig.~\ref{fig:profiler}).
+
+The three errors are informative. \emph{Binary Search} is $O(n)$ because the program reads the whole array, but the scan sees a halving loop and the hybrid rule trusts it inside the near-linear family; a scan that knew input reading dominates would fix this. \emph{Coin Change} and \emph{Number of Islands} fall between families: timing says near-linear, the scan says polynomial, and the rule keeps timing's $n\log n$, which is one class too high. On Number of Islands, two of three runs returned the correct $O(n)$. All seven slower versions were classified correctly every time, so a candidate who submits brute force is always told so.
+
+\begin{table*}[t]
+\caption{Big-O profiler on 18 programs. Timing: least-squares fit only. Scan: static scan only. Hybrid: Eq.~(\ref{eq:hybrid}), first run. Stable: runs of three with the correct hybrid verdict. $\dagger$: hybrid verdict differs from the truth.}
+\label{tab:profiler}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}llccccc@{}}
+\toprule
+Problem & Version & Truth & Timing & Scan & Hybrid & Stable \\
+\midrule
+Two Sum & optimal & $O(n)$ & $O(n\log n)$ & $O(n)$ & $O(n)$ & 3/3 \\
+Valid Parentheses & optimal & $O(n)$ & $O(n)$ & $O(n)$ & $O(n)$ & 3/3 \\
+Maximum Subarray & optimal & $O(n)$ & $O(n)$ & $O(n)$ & $O(n)$ & 3/3 \\
+Best Time to Buy and Sell Stock & optimal & $O(n)$ & $O(n\log n)$ & $O(n)$ & $O(n)$ & 3/3 \\
+Longest Substring w/o Repeating & optimal & $O(n)$ & $O(n)$ & $O(n)$ & $O(n)$ & 3/3 \\
+Binary Search & optimal & $O(n)$ & $O(n)$ & $O(n\log n)$ & $O(n\log n)$$^\dagger$ & 0/3 \\
+Merge Intervals & optimal & $O(n\log n)$ & $O(n\log n)$ & $O(n\log n)$ & $O(n\log n)$ & 3/3 \\
+Number of Islands & optimal & $O(n)$ & $O(n\log n)$ & $O(n^3)$ & $O(n\log n)$$^\dagger$ & 2/3 \\
+Kth Largest & optimal & $O(n\log n)$ & $O(n\log n)$ & $O(n\log n)$ & $O(n\log n)$ & 3/3 \\
+Coin Change & optimal & $O(n)$ & $O(n\log n)$ & $O(n^2)$ & $O(n\log n)$$^\dagger$ & 0/3 \\
+Longest Increasing Subsequence & optimal & $O(n\log n)$ & $O(n\log n)$ & $O(n\log n)$ & $O(n\log n)$ & 3/3 \\
+Two Sum & brute force & $O(n^2)$ & $O(n^2)$ & $O(n^2)$ & $O(n^2)$ & 3/3 \\
+Two Sum & sort-based & $O(n\log n)$ & $O(n\log n)$ & $O(n\log n)$ & $O(n\log n)$ & 3/3 \\
+Maximum Subarray & brute force & $O(n^2)$ & $O(n^2)$ & $O(n^2)$ & $O(n^2)$ & 3/3 \\
+Maximum Subarray & cubic & $O(n^3)$ & -- & $O(n^3)$ & $O(n^3)$ & 3/3 \\
+Longest Increasing Subsequence & brute force & $O(n^2)$ & $O(n^2)$ & $O(n^2)$ & $O(n^2)$ & 3/3 \\
+Best Time to Buy and Sell Stock & brute force & $O(n^2)$ & $O(n^2)$ & $O(n^2)$ & $O(n^2)$ & 3/3 \\
+Kth Largest & sort-based & $O(n\log n)$ & $O(n\log n)$ & $O(n\log n)$ & $O(n\log n)$ & 3/3 \\
+\midrule
+\multicolumn{3}{@{}l}{Exact class correct} & 13/18 & 15/18 & \textbf{15/18} & 47/54 \\
+\multicolumn{3}{@{}l}{Right growth family} & 17/18 & 16/18 & 18/18 & \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.86\textwidth]{figs/profiler.pdf}
+\caption{(a) Measured run time above start-up against input size for six programs, log-log; the slope separates linear, $n\log n$ and quadratic growth, while $O(n)$ and $O(n\log n)$ lie close together. Legend: hybrid verdict. (b) Exact class correct for timing only, code scan only and the hybrid rule; the dashed line shows that timing puts 17 of 18 programs in the right family.}
+\label{fig:profiler}
+\end{figure*}
+
+\subsection{Stuck Detector}
+\label{sec:res-stuck}
+Table~\ref{tab:stuck} and Fig.~\ref{fig:stuck} summarise five seeds. The idle rule finds only 67.5\% of stuck windows (F1 $0.729$), because a stuck candidate often types and deletes, while a thinking candidate can be idle. All learned models are far stronger. Our MLP with sequence features reaches F1 $0.947\pm0.004$, ROC-AUC $0.993$ and AP $0.991$, and is well calibrated (ECE $0.010$), so its probability can be shown directly on the timeline. Removing the three sequence features lowers F1 by $0.013$, about three standard deviations across seeds. A logistic regression on the same 13 features is close behind (F1 $0.939$), which says that on these simulated sessions most of the gain comes from the features rather than from depth. At the deployed threshold of 0.7 the MLP trades recall for precision (precision $0.968$, recall $0.919$, F1 $0.943$), which suits a nudge that should rarely interrupt a candidate who is thinking. Scoring a window takes microseconds.
+
+\begin{table*}[t]
+\caption{Stuck detection on held-out simulated sessions (8,299 windows for seed 42), mean $\pm$ s.d. over five seeds, threshold 0.5. AP: average precision.}
+\label{tab:stuck}
+\centering
+\footnotesize
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Model & Accuracy & Precision & Recall & F1 & ROC-AUC & AP \\
+\midrule
+Idle $>60$\,s rule & 0.798 $\pm$ 0.004 & 0.793 $\pm$ 0.011 & 0.675 $\pm$ 0.004 & 0.729 $\pm$ 0.006 & 0.874 $\pm$ 0.004 & 0.840 $\pm$ 0.005 \\
+Logistic regression, 13 features & 0.950 $\pm$ 0.003 & 0.937 $\pm$ 0.007 & 0.940 $\pm$ 0.004 & 0.939 $\pm$ 0.003 & 0.991 $\pm$ 0.001 & 0.988 $\pm$ 0.001 \\
+MLP, 10 snapshot features & 0.946 $\pm$ 0.003 & 0.931 $\pm$ 0.010 & 0.936 $\pm$ 0.009 & 0.934 $\pm$ 0.002 & 0.990 $\pm$ 0.001 & 0.986 $\pm$ 0.001 \\
+\textbf{MLP, 13 features (ours)} & 0.957 $\pm$ 0.004 & 0.947 $\pm$ 0.008 & 0.948 $\pm$ 0.007 & 0.947 $\pm$ 0.004 & 0.993 $\pm$ 0.001 & 0.991 $\pm$ 0.001 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{figs/stuck.pdf}
+\caption{Stuck detector, seed 42. (a) ROC and (b) precision-recall curves for idle time, logistic regression, the MLP without sequence features and our MLP (five-seed means in brackets). (c) Reliability of our MLP: predicted probability against observed stuck rate in 10 bins.}
+\label{fig:stuck}
+\end{figure*}
+
+\subsection{Integrity Guard}
+\label{sec:res-integrity}
+Table~\ref{tab:integrity} shows that the guard flags none of the very fast honest typists and 0.3\% of typical ones, because it compares bursts with each candidate's own speed and uses a hard limit only above human typing rates. It flags every pasted solution and every auto-typed one, and 91.8\% of sessions where the candidate left the tab and pasted on return (34.1\% at high risk). It misses a candidate who retypes a solution from another screen at a normal speed (0.6\% flagged). No timing signal can separate this from honest typing; it needs other evidence, such as a solution that appears without the false starts, runs and edits of the stuck timeline, or the interviewer's questions about the code. We therefore present the guard as evidence for a human, never as a verdict.
+
+\begin{table}[t]
+\caption{Integrity guard on simulated sessions (1,000 each). Flagged: risk $\ge20$. High: risk $\ge50$.}
+\label{tab:integrity}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Behaviour & Flagged & High & Mean risk \\
+\midrule
+Honest, typical speed & 0.3\% & 0.0\% & 1.4 \\
+Honest, very fast (9--14 char/s) & 0.0\% & 0.0\% & 0.5 \\
+\midrule
+Large paste (200--600 chars) & 100\% & 4.0\% & 32.0 \\
+Auto-typer (20--220 char/s) & 100\% & 0.0\% & 25.1 \\
+Tab switch, then paste & 91.8\% & 34.1\% & 42.9 \\
+Slow retyping (8--12 char/s) & 0.6\% & 0.0\% & 7.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Readiness Model}
+\label{sec:res-irt}
+Fig.~\ref{fig:readiness} and Table~\ref{tab:irt} show skill recovery improving steadily with more interviews, from correlation $0.54$ after two interviews to $0.94$ after forty. The $\pm1$\,SE range is honest: it covers the true skill for 69--80\% of students against the nominal 68.3\%, erring on the wide side when data are scarce, which is the safe direction for a student deciding whether to apply. When skills improve over 90 days, the 30-day half-life estimates current skill with RMSE $0.540$ against $0.615$ without recency weighting, a 12\% reduction.
+
+This test also found a defect. Our first version used plain gradient ascent with a fixed step on summed gradients. It was fine with a few interviews per student, but once each problem had hundreds of attempts the steps overshot and the estimates diverged (RMSE $1.39$ at 20 attempts and $5.54$ at 40, correlation falling). The damped Newton step of (\ref{eq:newton}) divides each gradient by the information it carries, removes the dependence on data size and fixes the problem; a regression test with 12,000 attempts now guards it.
+
+\begin{table}[t]
+\caption{Readiness model on 200 simulated students (five repeats). Coverage: share of true skills within $\pm1$\,SE (nominal 68.3\%).}
+\label{tab:irt}
+\centering
+\footnotesize
+\begin{tabular}{@{}cccc@{}}
+\toprule
+Interviews per student & RMSE & Correlation & Coverage \\
+\midrule
+2 & 0.955 & 0.539 & 80.0\% \\
+5 & 0.824 & 0.710 & 74.8\% \\
+10 & 0.647 & 0.808 & 73.4\% \\
+20 & 0.482 & 0.891 & 71.1\% \\
+40 & 0.363 & 0.937 & 69.4\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/readiness.pdf}
+\caption{Readiness model. (a) RMSE and correlation with the true skill against the number of interviews per student. (b) Coverage of the $\pm1$\,SE range against the nominal 68.3\%.}
+\label{fig:readiness}
+\end{figure}
+
+\subsection{System Performance}
+Editor synchronisation through the collaboration server had a median delay of 0.2\,ms and a 95th percentile of 0.7\,ms over 100 edits on one machine, so network latency dominates in practice. In self-hosted mode on 2 vCPUs, the Go runner with a warm pool completed about 200 sandboxed runs per minute in our load test. The test suite (23 unit tests of the models and judge, live two-server sync and load tests, and an end-to-end browser test of a full interview) runs in continuous integration on every push. The public deployment uses only free tiers (static front end, one API instance, serverless PostgreSQL); a scheduled ping keeps the API warm, and the first visit after a long idle period can take up to a minute while the server wakes.
+
+\section{Discussion and Limitations}
+\label{sec:limits}
+\textbf{Simulated data.} The stuck detector, integrity guard and readiness model are evaluated on simulators we wrote. Their numbers show that each model learns or detects what the simulator encodes and how it compares with simple baselines under the same conditions; they do not show accuracy on real candidates. The near-tie between the MLP and logistic regression suggests that real data, with richer and less separable behaviour, is where a nonlinear model would have to prove itself. The platform already logs the telemetry windows needed for retraining, with interviewer feedback as labels.
+
+\textbf{Profiler scope.} Eighteen programs on one machine is a small test. Timing in the browser shares the CPU with the page and is noisier; the repeat test shows that verdicts near a family boundary can flip between runs. Programs whose cost depends on input structure rather than size, such as hashing with adversarial keys, need structure-aware generators.
+
+\textbf{Trust in the browser.} Browser execution protects hidden outputs but not the timings a candidate reports about themselves. This only affects their own feedback; when scores carry stakes, the runner mode should be used.
+
+\textbf{LLM evaluation.} We have not measured the quality of the interviewer's questions or rubric scores against human interviewers, nor the effect of gamification on learning. Both need user studies.
+
+\section{Conclusion}
+CodeArena shows that the signals a human interviewer uses beyond pass or fail can be produced live and cheaply by small models built from scratch: a hybrid profiler that names the exact complexity class for 15 of 18 programs and the right family for all, a stuck detector that far outperforms an idle rule, an integrity guard with a very low false-flag rate whose blind spot is stated, and a readiness estimate whose uncertainty is honest. The next steps are a study with real students, retraining the stuck detector on their sessions, a scan that knows when input reading dominates, and measuring whether the X-Ray helps people improve between interviews.
+
+\section*{Code and Data Availability}
+The application, models, simulators and experiment scripts (\texttt{services/api/experiments/paper-eval.ts}, \texttt{profiler-eval.ts}) are at \url{https://github.com/Girinath11/codearena}. A live instance is at \url{https://codearena-eight-virid.vercel.app}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

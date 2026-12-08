@@ -10,7 +10,7 @@
 //    (Laplace approximation), so readiness is reported as a range, and a student
 //    with two interviews is honestly shown as "uncertain".
 //  - Gaussian priors on skill and on difficulty (centred on the easy/medium/hard label).
-// Skill and difficulty are learned together by gradient ascent on the weighted log-likelihood.
+// Skill and difficulty are learned together by damped Newton steps on the weighted log-posterior.
 
 import { sigmoid } from "./nn.js";
 
@@ -40,18 +40,25 @@ export function fitIrt(attempts: Attempt[], iterations = 300, lr = 0.05, priorSt
     attemptsBy.set(a.student, (attemptsBy.get(a.student) ?? 0) + 1);
   }
   const w = attempts.map((a) => recency(a.ageDays));
+  // Damped Newton steps per parameter (gradient over observed information). A fixed
+  // learning rate on summed gradients diverges once a problem has hundreds of attempts.
   for (let it = 0; it < iterations; it++) {
     const gS = new Map<string, number>(), gD = new Map<string, number>();
+    const hS = new Map<string, number>(), hD = new Map<string, number>();
     attempts.forEach((a, i) => {
       const p = sigmoid(skill.get(a.student)! - difficulty.get(a.problem)!);
       const err = w[i] * (a.outcome - p);
+      const h = w[i] * p * (1 - p);
       gS.set(a.student, (gS.get(a.student) ?? 0) + err);
       gD.set(a.problem, (gD.get(a.problem) ?? 0) - err);
+      hS.set(a.student, (hS.get(a.student) ?? 0) + h);
+      hD.set(a.problem, (hD.get(a.problem) ?? 0) + h);
     });
-    for (const [s, v] of skill) skill.set(s, v + lr * ((gS.get(s) ?? 0) - priorStrength * v));
+    const step = (g: number, h: number) => Math.max(-1, Math.min(1, (lr / 0.05) * 0.8 * g / (h + priorStrength)));
+    for (const [s, v] of skill) skill.set(s, v + step((gS.get(s) ?? 0) - priorStrength * v, hS.get(s) ?? 0));
     for (const [p, v] of difficulty) {
       const prior = PRIOR_DIFFICULTY[label.get(p)!] ?? 0;
-      difficulty.set(p, v + lr * ((gD.get(p) ?? 0) - priorStrength * (v - prior)));
+      difficulty.set(p, v + step((gD.get(p) ?? 0) - priorStrength * (v - prior), hD.get(p) ?? 0));
     }
   }
   // Standard error of each skill from the observed information: 1 / sqrt(sum w p (1-p) + prior precision).

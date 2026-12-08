@@ -123,3 +123,27 @@ describe("Stuck detector", () => {
     expect(toVector({ idle_seconds: 1, edits_per_min: 2, delete_ratio: 0, failed_runs_5min: 0, same_error_streak: 0, minutes_since_progress: 0, session_minutes: 0, hints_used: 0, chat_msgs_5min: 0, code_growth_chars: 0, idle_delta: 0, failed_runs_delta: 0, stuck_like_streak: 0 }).length).toBe(13);
   });
 });
+
+describe("readiness at scale", () => {
+  it("recovers skills with thousands of attempts per problem", async () => {
+    const { makeRng, sigmoid } = await import("../src/ml/nn.js");
+    const r = makeRng(5);
+    const diff = Array.from({ length: 12 }, (_, p) => (p < 4 ? -1 : p < 9 ? 0 : 1));
+    const truth: number[] = [];
+    const attempts: any[] = [];
+    for (let s = 0; s < 300; s++) {
+      const sk = r.normal(); truth.push(sk);
+      for (let a = 0; a < 40; a++) {
+        const p = Math.floor(r.next() * 12);
+        attempts.push({ student: "s" + s, problem: "p" + p, difficultyLabel: p < 4 ? "easy" : p < 9 ? "medium" : "hard", outcome: r.next() < sigmoid(sk - diff[p]) ? 1 : 0, ageDays: 0 });
+      }
+    }
+    const m = fitIrt(attempts);
+    const est = truth.map((_, s) => m.skill.get("s" + s)!);
+    for (const v of est) expect(Math.abs(v)).toBeLessThan(6);
+    const mx = truth.reduce((a, b) => a + b, 0) / truth.length, my = est.reduce((a, b) => a + b, 0) / est.length;
+    const cov = truth.reduce((a, t, i) => a + (t - mx) * (est[i] - my), 0);
+    const corr = cov / Math.sqrt(truth.reduce((a, t) => a + (t - mx) ** 2, 0) * est.reduce((a, e) => a + (e - my) ** 2, 0));
+    expect(corr).toBeGreaterThan(0.85);
+  });
+});
