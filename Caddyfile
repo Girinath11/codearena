@@ -1,0 +1,14 @@
+# Caddy gets and renews HTTPS certificates automatically for your domain.
+# One domain serves everything: the website, /api and the live editor at /collab.
+{$DOMAIN} {
+	encode gzip
+	handle /api/* {
+		reverse_proxy api:4000
+	}
+	handle_path /collab/* {
+		reverse_proxy collab:4001
+	}
+	handle {
+		reverse_proxy web:3000
+	}
+}

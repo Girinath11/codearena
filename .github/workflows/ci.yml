@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: services/api } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: services/api/package-lock.json }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  runner:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: services/runner } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.24" }
+      - run: go vet ./...
+      - name: Build sandbox images
+        run: ../../runner-images/build.sh
+      - name: Unit tests and Docker sandbox security tests
+        run: go test ./...
+        env: { DOCKER_TEST: "1" }
+
+  collab-and-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci && npm run build
+        working-directory: services/collab
+      - run: npm ci && npm run build
+        working-directory: apps/web
+
+  end-to-end:
+    runs-on: ubuntu-latest
+    needs: [api, runner, collab-and-web]
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_USER: codearena, POSTGRES_PASSWORD: codearena, POSTGRES_DB: codearena }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U codearena" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.24" }
+      - run: ./runner-images/build.sh
+      - name: Start the runner
+        working-directory: services/runner
+        run: go build -o runner . && (RUNNER_MODE=docker ./runner &)
+      - name: Start the API
+        working-directory: services/api
+        run: npm ci && npm run build && (node dist/index.js &) && sleep 8
+      - name: End-to-end checks
+        run: node scripts/e2e.mjs http://localhost:4000
+
+  docker-images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose build
+        env: { DOMAIN: example.com, POSTGRES_PASSWORD: x, JWT_SECRET: x }

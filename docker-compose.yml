@@ -1,0 +1,88 @@
+# CodeArena: the whole platform with one command.
+#   1. copy .env.example to .env and fill it in
+#   2. ./runner-images/build.sh      (builds the 4 sandbox images, once)
+#   3. docker compose up -d --build
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: codearena
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: codearena
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U codearena"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    restart: unless-stopped
+
+  api:
+    build: ./services/api
+    environment:
+      DATABASE_URL: postgres://codearena:${POSTGRES_PASSWORD}@postgres:5432/codearena
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET}
+      CORS_ORIGIN: https://${DOMAIN}
+      AI_PROVIDER: ${AI_PROVIDER:-mock}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_FAST_MODEL: ${ANTHROPIC_FAST_MODEL:-claude-haiku-5-5}
+      ANTHROPIC_SMART_MODEL: ${ANTHROPIC_SMART_MODEL:-claude-opus-5-5}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      AI_DAILY_LIMIT: ${AI_DAILY_LIMIT:-60}
+      COORDINATOR_EMAILS: ${COORDINATOR_EMAILS:-}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+    restart: unless-stopped
+
+  collab:
+    build: ./services/collab
+    environment:
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET}
+      API_URL: http://api:4000
+    depends_on: [redis, api]
+    restart: unless-stopped
+
+  runner:
+    build: ./services/runner
+    environment:
+      REDIS_ADDR: redis:6379
+      RUNNER_MODE: docker
+      WORKERS: ${RUNNER_WORKERS:-4}
+      WARM_POOL: ${RUNNER_WARM_POOL:-2}
+    # The runner starts sandbox containers through the host's Docker.
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    depends_on: [redis]
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./apps/web
+      args:
+        NEXT_PUBLIC_API_URL: https://${DOMAIN}
+        NEXT_PUBLIC_COLLAB_URL: wss://${DOMAIN}/collab
+    depends_on: [api]
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    depends_on: [web, api, collab]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  caddydata:
