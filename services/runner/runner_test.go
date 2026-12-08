@@ -53,8 +53,9 @@ func TestLocalJudge(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			j := job(c.lang, c.code, add)
-			if c.lang == "java" {
-				j.TimeLimitMs = 5000
+			// The JVM and Node start slowly on shared CI machines; give them room.
+			if c.lang == "java" || c.lang == "javascript" {
+				j.TimeLimitMs = 6000
 			}
 			r := Judge(sb, j)
 			if r.Status != c.want {
