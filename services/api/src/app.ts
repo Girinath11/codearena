@@ -16,7 +16,9 @@ export function createApp() {
   const app = express();
   app.set("trust proxy", 1);
   app.use(helmet());
-  app.use(cors({ origin: config.corsOrigin.split(","), credentials: true }));
+  // CORS_ORIGIN: the website's address(es), comma-separated; "*" allows any site.
+  const origins = config.corsOrigin.split(",").map((o) => o.trim().replace(/\/$/, "")).filter(Boolean);
+  app.use(cors({ origin: origins.includes("*") ? true : origins, credentials: true }));
   app.use(express.json({ limit: "200kb" }));
   app.use("/api/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 100, standardHeaders: true, legacyHeaders: false }));
 
