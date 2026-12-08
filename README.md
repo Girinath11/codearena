@@ -1,5 +1,7 @@
 # CodeArena
 
+**Live: [codearena-eight-virid.vercel.app](https://codearena-eight-virid.vercel.app)** (free hosting: the first visit may take up to a minute while the server wakes)
+
 **A live coding interview platform with an AI interviewer and four AI models of our own.**
 
 Two people code together in one editor, run code safely in a sandbox against hidden tests, and get an AI
