@@ -1,0 +1,55 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Install everything",
+      "type": "shell",
+      "command": "npm install --prefix services/api && npm install --prefix apps/web",
+      "problemMatcher": []
+    },
+    {
+      "label": "Seed database",
+      "type": "shell",
+      "command": "npm run seed",
+      "options": { "cwd": "${workspaceFolder}/services/api" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Start API (port 4000)",
+      "type": "shell",
+      "command": "npm run dev",
+      "options": { "cwd": "${workspaceFolder}/services/api" },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Start web app (port 3000)",
+      "type": "shell",
+      "command": "npm run dev",
+      "options": { "cwd": "${workspaceFolder}/apps/web" },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "Start CodeArena (API + web)",
+      "dependsOn": ["Start API (port 4000)", "Start web app (port 3000)"],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    },
+    {
+      "label": "Run tests",
+      "type": "shell",
+      "command": "npm test",
+      "options": { "cwd": "${workspaceFolder}/services/api" },
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "Run profiler experiment",
+      "type": "shell",
+      "command": "npx tsx experiments/profiler-eval.ts",
+      "options": { "cwd": "${workspaceFolder}/services/api" },
+      "problemMatcher": []
+    }
+  ]
+}

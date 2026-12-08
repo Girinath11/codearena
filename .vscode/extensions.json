@@ -1,0 +1,12 @@
+{
+  "recommendations": [
+    "dbaeumer.vscode-eslint",
+    "esbenp.prettier-vscode",
+    "golang.go",
+    "ms-azuretools.vscode-docker",
+    "bradlc.vscode-tailwindcss",
+    "vitest.explorer",
+    "mtxr.sqltools",
+    "github.vscode-github-actions"
+  ]
+}
