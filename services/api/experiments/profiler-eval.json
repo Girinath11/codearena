@@ -1,0 +1,146 @@
+{
+  "rows": [
+    {
+      "problem": "two-sum",
+      "solution": "optimal",
+      "expected": "O(n)",
+      "measured": "O(n log n)",
+      "final": "O(n)",
+      "r2": 0.9936802366036331,
+      "points": 8
+    },
+    {
+      "problem": "valid-parentheses",
+      "solution": "optimal",
+      "expected": "O(n)",
+      "measured": "O(n log n)",
+      "final": "O(n)",
+      "r2": 0.9993874963788234,
+      "points": 8
+    },
+    {
+      "problem": "maximum-subarray",
+      "solution": "optimal",
+      "expected": "O(n)",
+      "measured": "O(n log n)",
+      "final": "O(n)",
+      "r2": 0.9998625374921892,
+      "points": 8
+    },
+    {
+      "problem": "best-time-to-buy-and-sell-stock",
+      "solution": "optimal",
+      "expected": "O(n)",
+      "measured": "O(n log n)",
+      "final": "O(n)",
+      "r2": 0.9999607504930029,
+      "points": 8
+    },
+    {
+      "problem": "longest-substring-without-repeating",
+      "solution": "optimal",
+      "expected": "O(n)",
+      "measured": "O(n)",
+      "final": "O(n)",
+      "r2": 0.9995263605014153,
+      "points": 8
+    },
+    {
+      "problem": "binary-search",
+      "solution": "optimal",
+      "expected": "O(n)",
+      "measured": "O(n log n)",
+      "final": "O(n log n)",
+      "r2": 0.9998737645236092,
+      "points": 8
+    },
+    {
+      "problem": "merge-intervals",
+      "solution": "optimal",
+      "expected": "O(n log n)",
+      "measured": "O(n)",
+      "final": "O(n log n)",
+      "r2": 0.9999122298468531,
+      "points": 8
+    },
+    {
+      "problem": "number-of-islands",
+      "solution": "optimal",
+      "expected": "O(n)",
+      "measured": "O(n log n)",
+      "final": "O(n log n)",
+      "r2": 0.99995975271018,
+      "points": 4
+    },
+    {
+      "problem": "kth-largest-element",
+      "solution": "optimal",
+      "expected": "O(n log n)",
+      "measured": "O(n log n)",
+      "final": "O(n log n)",
+      "r2": 0.9956165066531326,
+      "points": 8
+    },
+    {
+      "problem": "coin-change",
+      "solution": "optimal",
+      "expected": "O(n)",
+      "measured": "O(n)",
+      "final": "O(n)",
+      "r2": 0.9998524363456847,
+      "points": 4
+    },
+    {
+      "problem": "longest-increasing-subsequence",
+      "solution": "optimal",
+      "expected": "O(n log n)",
+      "measured": "O(n)",
+      "final": "O(n log n)",
+      "r2": 0.9997965971259014,
+      "points": 8
+    },
+    {
+      "problem": "two-sum",
+      "solution": "brute force",
+      "expected": "O(n^2)",
+      "measured": "O(n^2)",
+      "final": "O(n^2)",
+      "r2": 0.9999344642799606,
+      "points": 5,
+      "timedOutAt": 32000
+    },
+    {
+      "problem": "maximum-subarray",
+      "solution": "brute force",
+      "expected": "O(n^2)",
+      "measured": "O(n^2)",
+      "final": "O(n^2)",
+      "r2": 0.9999091687310487,
+      "points": 5,
+      "timedOutAt": 32000
+    },
+    {
+      "problem": "longest-increasing-subsequence",
+      "solution": "brute force",
+      "expected": "O(n^2)",
+      "measured": "O(n^2)",
+      "final": "O(n^2)",
+      "r2": 0.9997407213520989,
+      "points": 5,
+      "timedOutAt": 32000
+    },
+    {
+      "problem": "best-time-to-buy-and-sell-stock",
+      "solution": "brute force",
+      "expected": "O(n^2)",
+      "measured": "O(n^2)",
+      "final": "O(n^2)",
+      "r2": 0.9999839936627662,
+      "points": 5,
+      "timedOutAt": 32000
+    }
+  ],
+  "correct": 13,
+  "total": 15,
+  "measuredCorrect": 15
+}
