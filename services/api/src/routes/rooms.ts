@@ -9,6 +9,12 @@ import { enqueueRun, LANGUAGES } from "../lib/runs.js";
 import { buildScorecard, interviewerReply, nextHint, stuckNudge, MAX_HINT_LEVEL, type ProblemInfo } from "../lib/interviewer.js";
 import { analyseComplexity, raceVsOptimal } from "../ml/analysis.js";
 import { traceRun } from "../ml/tracer.js";
+import { judgeReported, type Reported } from "../lib/judge.js";
+import { saveResult } from "../lib/runs.js";
+import { combine, empiricalComplexity, staticComplexity, type Sample } from "../ml/bigO.js";
+import { profiles } from "../ml/profiles.js";
+import { referenceSolutions } from "../ml/references.js";
+import { raceFromVerdicts } from "../ml/analysis.js";
 import { analyseIntegrity, type EditorSignal } from "../ml/integrity.js";
 import { stuckProbability, STUCK_THRESHOLD, NUDGE_COOLDOWN_MS } from "../ml/stuck.js";
 import { buildStuckFeatures } from "../ml/telemetry.js";
@@ -132,6 +138,9 @@ roomsRouter.post("/:id/runs", ah(async (req, res) => {
   await requireMember(req, room.id);
   if (room.status !== "active") throw new HttpError(409, "This interview has ended");
   const body = runSchema.parse(req.body);
+  if (config.execution === "browser" && !["python", "javascript"].includes(body.language)) {
+    throw new HttpError(400, "On this server, code runs in your browser: choose Python or JavaScript");
+  }
 
   // Simple per-user rate limit: 10 runs per 30 seconds.
   const rl = `runs:${req.user!.id}:${Math.floor(Date.now() / 30000)}`;
@@ -148,6 +157,18 @@ roomsRouter.post("/:id/runs", ah(async (req, res) => {
     `INSERT INTO submissions (room_id, user_id, kind, language, code, total) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`,
     [room.id, req.user!.id, body.kind, body.language, body.code, tests.rowCount],
   );
+  await logEvent(room.id, req.user!.id, body.kind, { submissionId: rows[0].id, language: body.language });
+  if (config.execution === "browser") {
+    // The browser runs the tests. Expected outputs are sent only for sample runs;
+    // for a submission they stay on the server, which judges the reported output.
+    return res.status(202).json({
+      submission: { id: rows[0].id, status: "running" },
+      browser: {
+        timeLimitMs: 5000,
+        tests: tests.rows.map((t, index) => ({ index, input: t.input, ...(body.kind === "run" ? { expected: t.expected_output } : {}) })),
+      },
+    });
+  }
   await enqueueRun({
     id: rows[0].id,
     language: body.language,
@@ -156,8 +177,33 @@ roomsRouter.post("/:id/runs", ah(async (req, res) => {
     timeLimitMs: body.language === "java" ? 4000 : 2000,
     memoryMb: 256,
   });
-  await logEvent(room.id, req.user!.id, body.kind, { submissionId: rows[0].id, language: body.language });
   res.status(202).json({ submission: { id: rows[0].id, status: "queued" } });
+}));
+
+// Browser execution: the browser reports what the code printed; the server judges it.
+const reportSchema = z.object({
+  compileOutput: z.string().max(20000).optional(),
+  results: z.array(z.object({
+    index: z.number().int().min(0).max(100),
+    status: z.enum(["ok", "runtime_error", "time_limit", "internal_error"]),
+    stdout: z.string().max(8 * 1024 * 1024).optional(),
+    stderr: z.string().max(20000).optional(),
+    timeMs: z.number().min(0).max(600000),
+  })).max(100),
+});
+
+roomsRouter.post("/:id/runs/:sid/report", ah(async (req, res) => {
+  const room = await getRoom(req.params.id);
+  await requireMember(req, room.id);
+  const body = reportSchema.parse(req.body);
+  const sub = await query(`SELECT id, kind, user_id FROM submissions WHERE id=$1 AND room_id=$2 AND finished_at IS NULL`, [String(req.params.sid), room.id]);
+  if (!sub.rowCount || sub.rows[0].user_id !== req.user!.id) throw new HttpError(404, "Run not found or already judged");
+  const tests = await query(
+    `SELECT expected_output FROM test_cases WHERE problem_id=$1 ${sub.rows[0].kind === "run" ? "AND NOT is_hidden" : ""} ORDER BY position`,
+    [room.problem_id],
+  );
+  await saveResult(judgeReported(sub.rows[0].id, tests.rows.map((t) => t.expected_output), body.results as Reported[], body.compileOutput));
+  res.json({ ok: true });
 }));
 
 roomsRouter.get("/:id/runs/:sid", ah(async (req, res) => {
@@ -376,10 +422,36 @@ roomsRouter.get("/:id/timeline", ah(async (req, res) => {
 
 // ---------- end the interview and score it ----------
 
+// Browser execution, step 1 of 2: close the room and hand the browser what it needs
+// to profile: the final submission and the reference solution (only now, after the
+// interview is closed, so it cannot be used to cheat).
+roomsRouter.post("/:id/finish", ah(async (req, res) => {
+  const room = await getRoom(req.params.id);
+  await requireMember(req, room.id);
+  await query(`UPDATE rooms SET status='ended', ended_at=now() WHERE id=$1 AND status='active'`, [room.id]);
+  const final = await query(
+    `SELECT language, code FROM submissions WHERE room_id=$1 AND kind='submit' ORDER BY (status='accepted') DESC, created_at DESC LIMIT 1`,
+    [room.id],
+  );
+  const profile = profiles[room.problem_slug];
+  res.json({
+    slug: room.problem_slug,
+    final: final.rows[0] ?? null,
+    reference: profile ? referenceSolutions[room.problem_slug] ?? null : null,
+    sizes: profile ? profile.sizes.filter((n) => n <= 256000) : [],
+  });
+}));
+
+const profileSchema = z.object({
+  samples: z.array(z.object({ n: z.number().positive(), ms: z.number().min(0).max(600000) })).max(20),
+  timedOutAt: z.number().positive().optional(),
+}).optional();
+
 roomsRouter.post("/:id/end", ah(async (req, res) => {
   const room = await getRoom(req.params.id);
   await requireMember(req, room.id);
-  const code = z.object({ code: z.string().max(64 * 1024).default("") }).parse(req.body).code;
+  const endBody = z.object({ code: z.string().max(64 * 1024).default(""), profile: profileSchema, refProfile: profileSchema }).parse(req.body);
+  const code = endBody.code;
   const done = await query(`SELECT * FROM scorecards WHERE room_id=$1`, [room.id]);
   if (done.rowCount) return res.json({ scorecard: done.rows[0] });
 
@@ -397,17 +469,21 @@ roomsRouter.post("/:id/end", ah(async (req, res) => {
   );
   const signals = await query(`SELECT payload FROM events WHERE room_id=$1 AND type='integrity' ORDER BY id`, [room.id]);
   const finalCode = final.rows[0]?.code ?? code;
+  const browserProfile = config.execution === "browser";
   const [complexity, integrity] = await Promise.all([
-    final.rows[0]
+    browserProfile
+      ? Promise.resolve(final.rows[0] ? verdictFromSamples(room.problem_slug, finalCode, final.rows[0].language, endBody.profile, optimalClassOf(room.optimal)) : undefined)
+      : final.rows[0]
       ? analyseComplexity(room.problem_slug, final.rows[0].language, finalCode, optimalClassOf(room.optimal)).catch((e) => { console.error("profiler", e); return undefined; })
       : Promise.resolve(undefined),
     Promise.resolve(analyseIntegrity(signals.rows.map((r) => r.payload as EditorSignal), finalCode.length)),
   ]);
   const card = await buildScorecard(problemInfo(room), finalCode, subs.rows, msgs.rows, room.hints_used, { complexity, integrity });
   // Race vs Optimal: both curves measured by the profiler, extrapolated to one million inputs.
-  const race = complexity && final.rows[0]
-    ? await raceVsOptimal(room.problem_slug, complexity, final.rows[0].language).catch((e) => { console.error("race", e); return null; })
-    : null;
+  const race = !complexity || !final.rows[0] ? null
+    : browserProfile
+      ? (endBody.refProfile ? raceFromVerdicts(complexity, verdictFromSamples(room.problem_slug, referenceSolutions[room.problem_slug] ?? "", "python", endBody.refProfile, complexity.optimal), final.rows[0].language) : null)
+      : await raceVsOptimal(room.problem_slug, complexity, final.rows[0].language).catch((e) => { console.error("race", e); return null; });
   (card.analysis as any).race = race;
   const { rows } = await query(
     `INSERT INTO scorecards (room_id, correctness, complexity, code_quality, communication, hints_used, overall, summary, strengths, improvements, analysis)
@@ -427,4 +503,15 @@ function optimalClassOf(text: string): ComplexityClass {
   if (t.startsWith("o(n^2)")) return "O(n^2)";
   if (t.startsWith("o(1)")) return "O(1)";
   return "O(n)";
+}
+
+// Builds a complexity verdict from timings measured in the browser.
+function verdictFromSamples(slug: string, code: string, language: string, profile: { samples: Sample[]; timedOutAt?: number } | undefined, fallback: ComplexityClass) {
+  const st = staticComplexity(code, language);
+  const optimal = profiles[slug]?.optimal ?? fallback;
+  if (!profile || !profiles[slug]) {
+    return combine({ cls: null, confidence: 0, slope: 0, fits: [], reason: profiles[slug] ? "the browser did not send timings" : "inputs for this problem are too small to measure growth" }, st, optimal, []);
+  }
+  const samples = [...profile.samples].sort((a, b) => a.n - b.n);
+  return combine(empiricalComplexity(samples, profile.timedOutAt), st, optimal, samples);
 }

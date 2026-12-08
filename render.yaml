@@ -1,0 +1,29 @@
+# Render Blueprint: the CodeArena API (with the live editor) on Render's free plan.
+# Render reads this file when you choose New → Blueprint and pick this repository.
+services:
+  - type: web
+    name: codearena-api
+    runtime: node
+    plan: free
+    region: singapore
+    rootDir: services/api
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: node dist/index.js
+    healthCheckPath: /api/ping
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: EXECUTION
+        value: browser
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false   # paste your Neon connection string
+      - key: CORS_ORIGIN
+        sync: false   # paste your Vercel address, e.g. https://codearena-xyz.vercel.app
+      - key: AI_PROVIDER
+        value: mock   # change to anthropic and add ANTHROPIC_API_KEY to enable the real interviewer
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: COORDINATOR_EMAILS
+        sync: false

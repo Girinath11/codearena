@@ -1,11 +1,11 @@
 // Load test: many students pressing Run at the same moment, plus editor sync delay.
-//   node services/collab/test/load-test.mjs [api_url] [collab_url] [concurrent_runs]
+//   node services/api/test-live/load-test.mjs [api_url] [collab_url] [concurrent_runs]
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
 import WebSocket from "ws";
 
 const API = (process.argv[2] ?? "http://localhost:4000") + "/api";
-const COLLAB = process.argv[3] ?? "ws://localhost:4001";
+const COLLAB = process.argv[3] ?? "ws://localhost:4000/collab";
 const N = Number(process.argv[4] ?? 60);
 const SKIP_RUNS = N === 0;
 const call = async (path, body, token) => {

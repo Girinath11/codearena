@@ -1,7 +1,7 @@
 // Small client for the CodeArena API. The token lives in localStorage.
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
-export const COLLAB_URL = process.env.NEXT_PUBLIC_COLLAB_URL ?? "ws://localhost:4001";
+export const COLLAB_URL = process.env.NEXT_PUBLIC_COLLAB_URL ?? "ws://localhost:4000/collab";
 
 export type User = { id: string; name: string; email: string; role: string; college?: string };
 
@@ -17,13 +17,19 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
+// The free server sleeps when nobody uses it and takes up to a minute to wake.
+// If a request is slow, the page shows a "waking up" notice (see components/WakeNotice).
+let slow = 0;
+const notifySlow = () => { if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("api-slow", { detail: slow })); };
+
 export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
   const token = getToken();
+  const timer = setTimeout(() => { slow++; notifySlow(); }, 3000);
   const res = await fetch(`${API_URL}/api${path}`, {
     method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
     headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
+  }).finally(() => { clearTimeout(timer); if (slow > 0) { slow = 0; notifySlow(); } });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/")) {

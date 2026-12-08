@@ -36,18 +36,10 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       AI_DAILY_LIMIT: ${AI_DAILY_LIMIT:-60}
       COORDINATOR_EMAILS: ${COORDINATOR_EMAILS:-}
+      EXECUTION: runner
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_started }
-    restart: unless-stopped
-
-  collab:
-    build: ./services/collab
-    environment:
-      REDIS_URL: redis://redis:6379
-      JWT_SECRET: ${JWT_SECRET}
-      API_URL: http://api:4000
-    depends_on: [redis, api]
     restart: unless-stopped
 
   runner:
@@ -79,7 +71,7 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddydata:/data
-    depends_on: [web, api, collab]
+    depends_on: [web, api]
     restart: unless-stopped
 
 volumes:

@@ -12,9 +12,10 @@ was written, and how ready you are for real interviews.
 | Part | Tech | What it does |
 | --- | --- | --- |
 | Website | Next.js 15, React 19, TypeScript, CodeMirror 6 | Dashboard, interview room, scorecard with replay, placement-cell view |
-| Collab server | Node.js, Yjs (CRDT), WebSockets, Redis pub/sub | Real-time shared editor with live cursors; scales across servers |
+| Live editor | Yjs (CRDT) over WebSockets, served by the API at `/collab` | Real-time shared editor with live cursors; documents saved in Postgres; Redis pub/sub relays edits between servers when Redis is configured |
 | API | Node.js, Express 5, PostgreSQL, Redis, Zod, JWT | Auth, rooms, problems, runs, AI interviewer, models, scorecards |
-| Code runner | Go (standard library only), Docker | Worker pool that runs code in locked-down containers with a warm pool |
+| Code runner | Go (standard library only), Docker | Worker pool that runs code in locked-down containers with a warm pool (full-server mode) |
+| Browser engine | Pyodide (Python in WebAssembly), Web Workers | Runs code in the user's browser on free hosting; runaway programs are stopped by terminating the worker |
 | AI engine | Our own models + LLM router (Claude / GPT) | See below |
 | Ops | Docker Compose, Caddy (auto HTTPS), GitHub Actions | One-command deploy, CI with security and end-to-end tests |
 
@@ -105,7 +106,8 @@ Caddy (auto HTTPS) ──► API (Express) ◄── Collab server(s) ──► 
 | Sandbox security (`DOCKER_TEST=1 go test`) | no network, read-only root, memory bomb killed, fork bomb contained, runs as nobody |
 | End-to-end API flow (`node scripts/e2e.mjs`) | passed: register → interview → hints → telemetry → submit → profiler → scorecard → readiness |
 | Browser test (`python3 scripts/ui_test.py`) | passed, no page errors: interview, X-Ray, scorecard with race and timeline, Quick Fire, dashboard, dark mode, two users editing live |
-| Two collab servers (`services/collab/test/two-servers.mjs`) | edits converge through Redis; non-members rejected |
+| Two API servers sharing live edits (`services/api/test-live/two-servers.mjs`) | edits converge through Redis; non-members rejected |
+| Free mode in a real browser (`scripts/ui_test.py` against `EXECUTION=browser`) | passed: Python runs in the browser, judged by the server; X-Ray, profiler and race measured in the browser |
 | Load test, 2-vCPU machine | ~200 sandboxed runs/min, each in a fresh container; editor sync p95 ~1 ms on a local network |
 
 ## Run it on your computer
@@ -116,22 +118,26 @@ Needs Docker, Node 22 and Go 1.24.
 cp .env.example .env              # set DOMAIN=localhost for local use
 ./runner-images/build.sh          # sandbox images, once
 docker compose up -d postgres redis
-cd services/api    && npm ci && npm run dev      # :4000  (AI_PROVIDER=mock works with no key)
-cd services/collab && npm ci && npm run dev      # :4001
+cd services/api    && npm ci && npm run dev      # :4000, also serves the live editor (AI_PROVIDER=mock needs no key)
 cd services/runner && go run .                   # RUNNER_MODE=docker by default
 cd apps/web        && npm ci && npm run dev      # http://localhost:3000
 ```
 
 ## Deploy
 
-See **[docs/DEPLOY.md](docs/DEPLOY.md)**. In short: a Linux server, a domain, `cp .env.example .env`, `sudo ./deploy.sh`.
+Two ways, same code:
+
+- **Free, no card: [docs/DEPLOY-FREE.md](docs/DEPLOY-FREE.md).** Vercel (website) + Render (API and live editor) +
+  Neon (Postgres). Code runs in the user's browser (Pyodide for Python, a Web Worker for JavaScript); the server
+  still judges against expected outputs it never sends. Set by `EXECUTION=browser` (the default without Redis).
+- **Full server: [docs/DEPLOY.md](docs/DEPLOY.md).** Docker Compose with Redis and the Go runner, all 4 languages in
+  Docker sandboxes (`EXECUTION=runner`).
 
 ## Project layout
 
 ```
 apps/web/              Next.js website
-services/api/          REST API + AI engine (src/ml/ holds our models)
-services/collab/       Yjs collaboration server
+services/api/          REST API + live editor (src/collab.ts) + AI engine (src/ml/ holds our models)
 services/runner/       Go code runner + Docker sandbox
 runner-images/         Sandbox images for Python, C++, Java, JavaScript
 scripts/               End-to-end and browser tests

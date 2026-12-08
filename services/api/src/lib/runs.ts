@@ -46,6 +46,7 @@ export async function saveResult(r: RunResult) {
 // Listens for results from the runners on Redis pub/sub.
 // A subscribed Redis connection cannot run other commands, so it gets its own connection.
 export function startResultSubscriber() {
+  if (!config.redisUrl) return null; // browser execution: no runners to listen to
   const sub = new Redis(config.redisUrl);
   sub.subscribe(RESULT_CHANNEL).catch((e) => console.error("subscribe failed", e));
   sub.on("message", async (_ch, msg) => {

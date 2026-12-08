@@ -1,5 +1,5 @@
 // Two collab servers, one client on each: edits must reach both sides through Redis.
-//   node test/two-servers.mjs   (needs the API on :4000 and collab servers on :4001 and :4002)
+//   node test/two-servers.mjs   (needs two API servers sharing Redis on :4001 and :4002, and one on :4000)
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
 import WebSocket from "ws";
@@ -18,7 +18,7 @@ await j(`/rooms/${room.id}/join`, {}, b.token);
 
 const connect = (port, token) => {
   const doc = new Y.Doc();
-  const p = new WebsocketProvider(`ws://localhost:${port}`, room.id, doc, { WebSocketPolyfill: WebSocket, params: { token }, disableBc: true });
+  const p = new WebsocketProvider(`ws://localhost:${port}/collab`, room.id, doc, { WebSocketPolyfill: WebSocket, params: { token }, disableBc: true });
   return { doc, p, text: doc.getText("code") };
 };
 const A = connect(4001, a.token), B = connect(4002, b.token);
@@ -35,7 +35,7 @@ console.log(same && A.text.toString().includes("Alice") && A.text.toString().inc
 
 // An outsider with no room membership must be rejected.
 const c = await j("/auth/register", { name: "Eve", email: `e${Date.now()}@x.com`, password: "password123" });
-const ws = new WebSocket(`ws://localhost:4001/${room.id}?token=${c.token}`);
+const ws = new WebSocket(`ws://localhost:4001/collab/${room.id}?token=${c.token}`);
 await new Promise((r) => { ws.on("error", () => { console.log("PASS: outsider rejected"); r(); }); ws.on("open", () => { console.log("FAIL: outsider connected"); r(); }); });
 A.p.destroy(); B.p.destroy();
 process.exit(same ? 0 : 1);

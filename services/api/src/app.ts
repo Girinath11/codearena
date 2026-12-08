@@ -20,6 +20,9 @@ export function createApp() {
   app.use(express.json({ limit: "200kb" }));
   app.use("/api/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 100, standardHeaders: true, legacyHeaders: false }));
 
+  // Cheap liveness check that does not wake the database (used by the keep-awake ping).
+  app.get("/api/ping", (_req, res) => { res.json({ ok: true }); });
+
   app.get("/api/health", async (_req, res) => {
     try {
       await pool.query("SELECT 1");
@@ -28,6 +31,11 @@ export function createApp() {
     } catch {
       res.status(503).json({ ok: false });
     }
+  });
+
+  // Tells the website where code runs, so it can pick the right engine.
+  app.get("/api/config", (_req, res) => {
+    res.json({ execution: config.execution, languages: config.execution === "browser" ? ["python", "javascript"] : ["python", "javascript", "cpp", "java"] });
   });
 
   app.use("/api/auth", authRouter);

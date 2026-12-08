@@ -9,7 +9,11 @@ function required(name: string, fallback?: string): string {
 export const config = {
   port: Number(process.env.PORT ?? 4000),
   databaseUrl: required("DATABASE_URL", "postgres://codearena:codearena@localhost:5432/codearena"),
-  redisUrl: required("REDIS_URL", "redis://localhost:6379"),
+  // Optional. Without Redis the API keeps rate limits and game state in memory (single server).
+  redisUrl: process.env.REDIS_URL || undefined,
+  // Where code runs: "runner" = Go workers + Docker sandboxes (needs Redis),
+  // "browser" = in the user's own browser (free hosting, no Docker needed).
+  execution: (process.env.EXECUTION ?? (process.env.REDIS_URL ? "runner" : "browser")) as "runner" | "browser",
   jwtSecret: required("JWT_SECRET", process.env.NODE_ENV === "production" ? undefined : "dev-secret-change-me"),
   corsOrigin: process.env.CORS_ORIGIN ?? "http://localhost:3000",
   // AI provider: "anthropic", "openai" or "mock" (no key needed, for local dev and tests)
@@ -24,5 +28,5 @@ export const config = {
   aiDailyLimitPerUser: Number(process.env.AI_DAILY_LIMIT ?? 60),
   // Emails that become placement-cell coordinators when they sign up (comma-separated).
   coordinatorEmails: (process.env.COORDINATOR_EMAILS ?? "").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean),
-  runTimeoutMs: Number(process.env.RUN_RESULT_TIMEOUT_MS ?? 20000),
+  runTimeoutMs: Number(process.env.RUN_RESULT_TIMEOUT_MS ?? (process.env.REDIS_URL ? 20000 : 120000)),
 };

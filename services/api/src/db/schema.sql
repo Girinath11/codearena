@@ -139,3 +139,10 @@ CREATE TABLE IF NOT EXISTS quickfire_scores (
 );
 CREATE INDEX IF NOT EXISTS quickfire_user_idx ON quickfire_scores(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS quickfire_time_idx ON quickfire_scores(created_at DESC);
+
+-- Shared editor documents (Yjs state), so the code survives restarts.
+CREATE TABLE IF NOT EXISTS yjs_docs (
+  room_id     UUID PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+  state       BYTEA NOT NULL,
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);

@@ -64,7 +64,12 @@ async function referenceVerdict(slug: string, fallback: ComplexityClass): Promis
 export async function raceVsOptimal(slug: string, yours: ComplexityVerdict, language: Language): Promise<Race> {
   if (!yours.curve) return null;
   const ref = await referenceVerdict(slug, yours.optimal);
-  if (!ref?.curve) return null;
+  return raceFromVerdicts(yours, ref, language);
+}
+
+// Both verdicts must be measured on the same machine (the runner, or the same browser).
+export function raceFromVerdicts(yours: ComplexityVerdict, ref: ComplexityVerdict | null, language: string): Race {
+  if (!yours.curve || !ref?.curve) return null;
   const yoursMs = predictMs(yours.curve, RACE_N);
   const optimalMs = predictMs(ref.curve, RACE_N);
   // Only compare like with like: the reference is Python, so other languages race on growth only.

@@ -9,6 +9,9 @@ import type { EditorHandle } from "../../../components/CodeEditor";
 import Scorecard, { type ScorecardData } from "../../../components/Scorecard";
 import XRay from "../../../components/XRay";
 import { useVoice } from "../../../lib/voice";
+import { execute as runInBrowser, runTests, profile as profileInBrowser, preload, supportsBrowser, limitFor } from "../../../lib/engine";
+import { profiles } from "../../../lib/profiles";
+import { tracerHarness } from "../../../lib/tracer";
 
 // The editor uses browser-only APIs, so it is loaded on the client only.
 const CodeEditor = dynamic(() => import("../../../components/CodeEditor"), { ssr: false, loading: () => <div className="editor-wrap" /> });
@@ -46,9 +49,22 @@ export default function RoomPage() {
   const [nudge, setNudge] = useState(false);
   const [copied, setCopied] = useState(false);
   const [xray, setXray] = useState<string | null>(null);
+  // Where code runs: "browser" on free hosting, "runner" (Docker sandboxes) on a full server.
+  const [execMode, setExecMode] = useState<"browser" | "runner">("runner");
+  const [engineMsg, setEngineMsg] = useState("");
+  const [endMsg, setEndMsg] = useState("");
+  useEffect(() => { api("/config").then((c) => setExecMode(c.execution)).catch(() => {}); }, []);
+  const browser = execMode === "browser";
   const [now, setNow] = useState(Date.now());
   const voice = useVoice((text) => setDraft((d) => (d ? d + " " : "") + text));
   const spokenIds = useRef(new Set<string>());
+
+  // Warm up the language runtime in the browser (Python downloads once, then is cached).
+  useEffect(() => {
+    if (!browser || !supportsBrowser(language)) return;
+    setEngineMsg(language === "python" ? "Loading Python…" : "");
+    preload(language).then(() => setEngineMsg("")).catch((e) => setEngineMsg(`Could not load ${language}: ${e.message}`));
+  }, [browser, language]);
 
   // Interview clock (45 minutes, like a real round).
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
@@ -136,7 +152,15 @@ export default function RoomPage() {
     setRunning(true);
     setRun(null);
     try {
-      const { submission } = await api(`/rooms/${id}/runs`, { body: { language, code: ed.getCode(), kind } });
+      const code = ed.getCode();
+      if (browser) await preload(language);
+      const created = await api(`/rooms/${id}/runs`, { body: { language, code, kind } });
+      const { submission } = created;
+      if (created.browser) {
+        // Run the tests here in the browser, then let the server judge the output.
+        const results = await runTests(language, code, created.browser.tests, created.browser.timeLimitMs);
+        await api(`/rooms/${id}/runs/${submission.id}/report`, { body: { results } });
+      }
       for (let i = 0; i < 160; i++) {
         await sleep(i < 10 ? 300 : 700);
         const d = await api<{ submission: Run }>(`/rooms/${id}/runs/${submission.id}`);
@@ -184,7 +208,25 @@ export default function RoomPage() {
         await api(`/rooms/${id}/telemetry`, { body: { ...ed.takeTelemetry(), code } }).catch(() => {});
         await api(`/rooms/${id}/events`, { body: { events: [{ type: "snapshot", payload: { code, language } }] } }).catch(() => {});
       }
-      await api(`/rooms/${id}/end`, { body: { code: editor.current?.getCode() ?? "" } });
+      let extra: Record<string, unknown> = {};
+      if (browser) {
+        // Close the room, then measure your code and the optimal solution in this browser,
+        // so both are timed on the same machine.
+        const f = await api(`/rooms/${id}/finish`, { body: {} });
+        const prof = profiles[f.slug];
+        if (prof && f.final && supportsBrowser(f.final.language) && f.sizes.length) {
+          await preload(f.final.language);
+          const mine = await profileInBrowser(f.final.language, f.final.code, f.sizes, prof.gen, (n) => setEndMsg(`Timing your code on ${n.toLocaleString()} items…`));
+          extra.profile = { samples: mine.samples, ...(mine.timedOutAt ? { timedOutAt: mine.timedOutAt } : {}) };
+          if (f.reference) {
+            await preload("python");
+            const ref = await profileInBrowser("python", f.reference, f.sizes, prof.gen, (n) => setEndMsg(`Timing the optimal solution on ${n.toLocaleString()} items…`));
+            extra.refProfile = { samples: ref.samples, ...(ref.timedOutAt ? { timedOutAt: ref.timedOutAt } : {}) };
+          }
+        }
+        setEndMsg("Writing your scorecard…");
+      }
+      await api(`/rooms/${id}/end`, { body: { code: editor.current?.getCode() ?? "", ...extra } });
       await load();
     } catch (e: any) { setError(e.message); }
     setEnding(false);
@@ -194,11 +236,19 @@ export default function RoomPage() {
   if (error && !room) return <main className="container"><div className="error">{error}</div></main>;
   if (!room) return <main className="container muted">Loading interview…</main>;
   if (room.status === "ended" && room.scorecard) return <Scorecard card={room.scorecard} roomId={room.id} problemTitle={room.problem.title} />;
-  if (room.status === "ended") return <main className="container muted">This interview has ended.</main>;
+  if (room.status === "ended") {
+    return (
+      <main className="container">
+        <p className="muted">This interview has ended, but its scorecard was not finished.</p>
+        <button className="btn primary" onClick={async () => { await api(`/rooms/${id}/end`, { body: {} }).catch((e) => setError(e.message)); load(); }}>Create the scorecard now</button>
+      </main>
+    );
+  }
   if (ending) {
     return (
       <main className="container" style={{ textAlign: "center", paddingTop: 80 }}>
         <h2>Scoring your interview…</h2>
+        {endMsg && <p style={{ fontWeight: 600 }}>{endMsg}</p>}
         <p className="muted">The Big-O Profiler is running your code on growing inputs, the Integrity Guard is reviewing the session, and the AI is writing your feedback.</p>
       </main>
     );
@@ -252,7 +302,11 @@ export default function RoomPage() {
       <section className="right">
         <div className="toolbar">
           <select className="input" value={language} onChange={(e) => changeLanguage(e.target.value as LanguageId)} aria-label="Language">
-            {LANGUAGES.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+            {LANGUAGES.map((l) => (
+              <option key={l.id} value={l.id} disabled={browser && !supportsBrowser(l.id)}>
+                {l.label}{browser && !supportsBrowser(l.id) ? " (needs the server runner)" : ""}
+              </option>
+            ))}
           </select>
           <button className="btn" disabled={running} onClick={() => execute("run")}>▶ Run</button>
           <button className="btn good" disabled={running} onClick={() => execute("submit")}>Submit</button>
@@ -299,7 +353,8 @@ export default function RoomPage() {
 
         <div className="output">
           {error && <div className="error" style={{ marginTop: 0 }}>{error}</div>}
-          {running && <p className="muted">Running in the sandbox…</p>}
+          {engineMsg && <p className="muted">{engineMsg}</p>}
+          {running && <p className="muted">{browser ? "Running in your browser…" : "Running in the sandbox…"}</p>}
           {!running && !run && <p className="muted">Run checks the sample tests. Submit runs the hidden tests too.</p>}
           {run && (
             <>
@@ -329,7 +384,15 @@ export default function RoomPage() {
           )}
         </div>
       </section>
-      {xray !== null && <XRay roomId={room.id} code={xray} samples={room.problem.samples} onClose={() => setXray(null)} />}
+      {xray !== null && (
+        <XRay roomId={room.id} code={xray} samples={room.problem.samples} onClose={() => setXray(null)}
+          runTrace={browser ? async (code, input) => {
+            // X-Ray in the browser: run the tracer harness with Python here.
+            const r = await runInBrowser("python", tracerHarness(code), input, limitFor("python", 5000));
+            if (r.status === "time_limit") throw new Error("Your code took too long to trace. Try a smaller input.");
+            try { return JSON.parse(r.stdout.trim().split("\n").pop() ?? ""); } catch { throw new Error(r.stderr || "Could not read the trace"); }
+          } : undefined} />
+      )}
     </div>
   );
 }

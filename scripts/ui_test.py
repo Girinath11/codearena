@@ -99,7 +99,7 @@ with sync_playwright() as p:
     wait_run(page, "accepted")
     page.once("dialog", lambda d: d.accept())
     page.click("button:has-text('End interview')")
-    page.wait_for_selector(".score-ring", timeout=120000)
+    page.wait_for_selector(".score-ring", timeout=240000)
     page.wait_for_selector("text=Race vs Optimal", timeout=10000)
     time.sleep(3)  # let the race bars animate
     page.screenshot(path=f"{OUT}/04-scorecard.png", full_page=True)

@@ -39,7 +39,10 @@ function Value({ v }: { v: Val }) {
   return <span className="muted">{v.__repr__ ?? JSON.stringify(v)}</span>;
 }
 
-export default function XRay({ roomId, code, samples, onClose }: { roomId: string; code: string; samples: { input: string }[]; onClose: () => void }) {
+export default function XRay({ roomId, code, samples, onClose, runTrace }: {
+  roomId: string; code: string; samples: { input: string }[]; onClose: () => void;
+  runTrace?: (code: string, input: string) => Promise<Trace>; // set when code runs in the browser
+}) {
   const [sample, setSample] = useState(0);
   const [trace, setTrace] = useState<Trace | null>(null);
   const [error, setError] = useState("");
@@ -53,8 +56,8 @@ export default function XRay({ roomId, code, samples, onClose }: { roomId: strin
   async function load(idx: number) {
     setLoading(true); setError(""); setTrace(null); setI(0); setPlaying(false);
     try {
-      const d = await api(`/rooms/${roomId}/xray/trace`, { body: { code, sample: idx } });
-      setTrace(d.trace);
+      if (runTrace) setTrace(await runTrace(code, samples[idx]?.input ?? ""));
+      else setTrace((await api(`/rooms/${roomId}/xray/trace`, { body: { code, sample: idx } })).trace);
     } catch (e: any) { setError(e.message); }
     setLoading(false);
   }
